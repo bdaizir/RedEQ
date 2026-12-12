@@ -9,11 +9,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ServiceInfo
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.DynamicsProcessing
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 
 class EqService : Service() {
 
@@ -43,9 +45,14 @@ class EqService : Service() {
                 AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION -> {
                     attachSession(sessionId)
                     applyAll()
+                    updateNotification()
+                    notifyUiChanged()
                 }
                 AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION -> {
                     detachSession(sessionId)
+                    applyAll()
+                    updateNotification()
+                    notifyUiChanged()
                 }
             }
         }
@@ -89,10 +96,16 @@ class EqService : Service() {
             }
             else -> {
                 applyAll()
+                notifyUiChanged()
             }
         }
 
-        startForeground(NOTIFICATION_ID, buildNotification())
+        ServiceCompat.startForeground(
+            this,
+            NOTIFICATION_ID,
+            buildNotification(),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        )
         return START_STICKY
     }
 
@@ -162,15 +175,24 @@ class EqService : Service() {
             0.0f    // postGain dB
         )
 
+        // Always keep global mix alive as fallback if possible
+        if (!processors.containsKey(0)) {
+            attachSession(0)
+        }
+
+        // Avoid double processing: if specific app sessions are attached, bypass session 0
+        val hasAppSessions = processors.keys.any { it != 0 }
+
         val iterator = processors.entries.iterator()
         while (iterator.hasNext()) {
             val entry = iterator.next()
             try {
                 val dp = entry.value
-                dp.setInputGainAllChannelsTo(if (enabled) preamp else 0f)
+                val sessionActive = enabled && (entry.key != 0 || !hasAppSessions)
+                dp.setInputGainAllChannelsTo(if (sessionActive) preamp else 0f)
                 dp.setPreEqAllChannelsTo(eq)
                 dp.setLimiterAllChannelsTo(limiter)
-                dp.enabled = enabled
+                dp.enabled = sessionActive
             } catch (_: Exception) {
                 try {
                     entry.value.release()
@@ -180,11 +202,6 @@ class EqService : Service() {
             }
         }
 
-        // Always keep global mix alive if possible
-        if (!processors.containsKey(0)) {
-            attachSession(0)
-        }
-
         updateStatus()
     }
 
@@ -192,8 +209,12 @@ class EqService : Service() {
         lastStatus = if (!storage.enabled) {
             "Выключен (сток)"
         } else {
-            val count = processors.size
-            if (count > 0) "Активен (сессий: $count)" else "Ожидание аудио..."
+            val appSessions = processors.keys.count { it != 0 }
+            when {
+                appSessions > 0 -> "Активен (сессий: $appSessions)"
+                processors.containsKey(0) -> "Активен (глобальный микс)"
+                else -> "Ожидание аудио..."
+            }
         }
     }
 
@@ -224,6 +245,11 @@ class EqService : Service() {
         manager.createNotificationChannel(channel)
     }
 
+    private fun updateNotification() {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.notify(NOTIFICATION_ID, buildNotification())
+    }
+
     private fun buildNotification(): Notification {
         val openIntent = PendingIntent.getActivity(
             this,
@@ -232,14 +258,14 @@ class EqService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val nextIntent = PendingIntent.getService(
+        val nextIntent = PendingIntent.getForegroundService(
             this,
             1,
             Intent(this, EqService::class.java).apply { action = ACTION_NEXT_PRESET },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val toggleIntent = PendingIntent.getService(
+        val toggleIntent = PendingIntent.getForegroundService(
             this,
             2,
             Intent(this, EqService::class.java).apply { action = ACTION_TOGGLE },

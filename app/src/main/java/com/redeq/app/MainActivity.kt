@@ -130,12 +130,15 @@ class MainActivity : AppCompatActivity() {
                         storage.activePresetId = "custom"
                         updatePresetButtonHighlight()
                         tvPresetDesc.text = "Ручная настройка"
-                        startEqService()
                     }
                 }
 
                 override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    if (!suppressCallbacks) {
+                        startEqService()
+                    }
+                }
             })
 
             row.addView(freqLabel)
@@ -173,12 +176,15 @@ class MainActivity : AppCompatActivity() {
                 tvPreampVal.text = formatDb(db)
                 if (!suppressCallbacks && fromUser) {
                     storage.preampDb = db
-                    startEqService()
                 }
             }
 
             override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                if (!suppressCallbacks) {
+                    startEqService()
+                }
+            }
         })
     }
 
